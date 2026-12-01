@@ -431,6 +431,7 @@ Barley(Jau),Uttar Pradesh,Bulandshahar
 Bengal Gram(Gram)(Whole),Uttar Pradesh,Bulandshahar
 Green Gram(Moong)(Whole),Uttar Pradesh,Bulandshahar
 Groundnut,Uttar Pradesh,Bulandshahar
+Jowar,Uttar Pradesh,Bulandshahar
 Jowar(Sorghum),Uttar Pradesh,Bulandshahar
 Jute,Uttar Pradesh,Bulandshahar
 Maize,Uttar Pradesh,Bulandshahar
@@ -445,6 +446,7 @@ Sesamum,Uttar Pradesh,Bulandshahar
 "Sesamum(Sesame,Gingelly,Til)",Uttar Pradesh,Bulandshahar
 Soyabean,Uttar Pradesh,Bulandshahar
 Tomato,Uttar Pradesh,Bulandshahar
+Tur,Uttar Pradesh,Bulandshahar
 Wheat,Uttar Pradesh,Bulandshahar
 Arhar(Tur/Red Gram)(Whole),Uttar Pradesh,Chandauli
 Onion,Uttar Pradesh,Chandauli
@@ -1401,12 +1403,16 @@ Sesamum,Uttar Pradesh,Prayagraj
 "Sesamum(Sesame,Gingelly,Til)",Uttar Pradesh,Prayagraj
 Tomato,Uttar Pradesh,Prayagraj
 Wheat,Uttar Pradesh,Prayagraj
+Bajra,Uttar Pradesh,Raebarelli
 Bajra(Pearl Millet/Cumbu),Uttar Pradesh,Raebarelli
 Barley,Uttar Pradesh,Raebarelli
 Barley(Jau),Uttar Pradesh,Raebarelli
 Bengal Gram(Gram)(Whole),Uttar Pradesh,Raebarelli
 Green Gram(Moong)(Whole),Uttar Pradesh,Raebarelli
 Groundnut,Uttar Pradesh,Raebarelli
+Jowar,Uttar Pradesh,Raebarelli
+Maize,Uttar Pradesh,Raebarelli
+Moong,Uttar Pradesh,Raebarelli
 Mustard,Uttar Pradesh,Raebarelli
 Onion,Uttar Pradesh,Raebarelli
 Paddy,Uttar Pradesh,Raebarelli
