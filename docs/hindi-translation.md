@@ -8,9 +8,10 @@ links, markup, and explicit entity names are protected and restored.
 
 ## Model access and deployment
 
-To enable the recommended Azure F0 provider, create an Azure Translator
-resource and add its key and region as top-level Streamlit secrets. Do not
-commit keys. If Azure fails, Sarvam is tried next. The local IndicTrans2 model
+To enable the recommended Azure F0 provider, create a single-service Global
+Translator resource and add its key as a top-level Streamlit secret. For a
+regional or multi-service resource, also set its region. Do not commit keys.
+If Azure fails, Sarvam is tried next. The local IndicTrans2 model
 is the final fallback and requires its Hugging Face access conditions accepted
 and a read token in `HF_TOKEN`. Its PyTorch/Transformers dependencies and model
 weights must fit the app host's memory and disk; the 200M checkpoint is smaller
@@ -20,7 +21,8 @@ Example Streamlit secret:
 
 ```toml
 AZURE_TRANSLATOR_KEY = "your-azure-translator-key"
-AZURE_TRANSLATOR_REGION = "your-azure-resource-region"
+# Leave blank for a single-service Global Translator resource.
+AZURE_TRANSLATOR_REGION = ""
 # Optional: only set if using a custom endpoint.
 AZURE_TRANSLATOR_ENDPOINT = ""
 HF_TOKEN = "your-hugging-face-read-token"
