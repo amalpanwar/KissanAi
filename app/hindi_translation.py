@@ -241,18 +241,20 @@ def _translate_azure(text: str, api_key: str, region: str, endpoint: str = '') -
     """Translate one short prose fragment with Azure Translator Text API."""
     if len(text) > 50000:
         raise TranslationValidationError('azure_input_too_long')
-    if not region:
-        raise TranslationValidationError('azure_region_not_configured')
     base = (endpoint or 'https://api.cognitive.microsofttranslator.com').rstrip('/')
     url = base + '/translate?api-version=3.0&from=en&to=hi'
+    headers = {
+        "Ocp-Apim-Subscription-Key": api_key,
+        "Content-Type": "application/json; charset=UTF-8",
+    }
+    # The region header is required for regional/multi-service resources, but
+    # optional for a single-service Global Translator resource.
+    if region:
+        headers["Ocp-Apim-Subscription-Region"] = region
     request = Request(
         url,
         data=json.dumps([{"text": text}]).encode("utf-8"),
-        headers={
-            "Ocp-Apim-Subscription-Key": api_key,
-            "Ocp-Apim-Subscription-Region": region,
-            "Content-Type": "application/json; charset=UTF-8",
-        },
+        headers=headers,
         method="POST",
     )
     try:
