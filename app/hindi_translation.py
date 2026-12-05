@@ -1,4 +1,4 @@
-"""Hybrid English-to-Hindi translation with Sarvam API and local IndicTrans2 fallback."""
+"""English-to-Hindi translation with Azure Translator, Sarvam, and local IndicTrans2 fallbacks."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -236,6 +236,44 @@ def _translate_sarvam(text: str, api_key: str) -> str:
     return _validate_translation_output(text, str(data.get("translated_text", "")))
 
 
+@lru_cache(maxsize=512)
+def _translate_azure(text: str, api_key: str, region: str, endpoint: str = '') -> str:
+    """Translate one short prose fragment with Azure Translator Text API."""
+    if len(text) > 50000:
+        raise TranslationValidationError('azure_input_too_long')
+    base = (endpoint or 'https://api.cognitive.microsofttranslator.com').rstrip('/')
+    url = base + '/translate?api-version=3.0&from=en&to=hi'
+    headers = {
+        "Ocp-Apim-Subscription-Key": api_key,
+        "Content-Type": "application/json; charset=UTF-8",
+    }
+    # The region header is required for regional/multi-service resources, but
+    # optional for a single-service Global Translator resource.
+    if region:
+        headers["Ocp-Apim-Subscription-Region"] = region
+    request = Request(
+        url,
+        data=json.dumps([{"text": text}]).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        if code:
+            raise TranslationValidationError(f"azure_http_{code}") from None
+        if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower():
+            raise TranslationValidationError('azure_timeout') from None
+        raise TranslationValidationError('azure_request_failed') from None
+    try:
+        output = data[0]['translations'][0]['text']
+    except (IndexError, KeyError, TypeError):
+        raise TranslationValidationError('azure_invalid_response') from None
+    return _validate_translation_output(text, str(output))
+
+
 def _failure_reason(exc: Exception, provider: str) -> str:
     if isinstance(exc, TranslationValidationError):
         return str(exc)
@@ -251,23 +289,25 @@ def _failure_reason(exc: Exception, provider: str) -> str:
 def translate_answer(result: dict) -> dict:
     """Translate only unresolved English prose; preserve deterministic Hindi and source details.
 
-    Sarvam's hosted API is tried first for each short prose fragment. If it fails
-    validation or is unavailable, the local IndicTrans2 model is tried for that
-    same fragment. Values, technical names, citations, and formatting stay out
-    of both translation requests.
+    Azure Translator is tried first for each short prose fragment, followed by
+    Sarvam and local IndicTrans2. Values, technical names, citations, and
+    formatting stay out of all translation requests.
     """
     existing = result.get('translation')
     if (isinstance(existing, dict) and existing.get('status') in {
             'translated', 'partial', 'not_needed', 'source_answer_fallback'}):
         return result
     original = str(result.get('answer', ''))
+    azure_key = _setting('AZURE_TRANSLATOR_KEY')
+    azure_region = _setting('AZURE_TRANSLATOR_REGION')
+    azure_endpoint = _setting('AZURE_TRANSLATOR_ENDPOINT')
     sarvam_key = _setting('SARVAM_API_KEY')
     hf_token = _setting('HF_TOKEN')
     info = {
         'provider': 'hybrid',
-        'model': 'sarvam-translate:v1 -> ' + MODEL,
+        'model': 'Azure Translator -> Sarvam -> ' + MODEL,
         'target_language': 'hi-IN',
-        'version': 'sarvam-indictrans2-fallback-v1',
+        'version': 'azure-sarvam-indictrans2-fallback-v1',
     }
 
     def finish(answer, status, reason=None, **details):
@@ -290,7 +330,7 @@ def translate_answer(result: dict) -> dict:
         return failed_translation('disabled', 'disabled')
     if TOKEN.search(original):
         return failed_translation('reserved_token_in_source')
-    if not sarvam_key and not hf_token:
+    if not azure_key and not sarvam_key and not hf_token:
         return failed_translation('no_translation_provider_configured', 'not_configured')
 
     pattern = _protected_pattern(_protected_names(result))
@@ -336,7 +376,15 @@ def translate_answer(result: dict) -> dict:
                     continue
                 translated = None
                 errors = []
-                if sarvam_key:
+                if azure_key:
+                    try:
+                        translated = _translate_azure(chunk, azure_key, azure_region, azure_endpoint)
+                        providers_used.add('azure')
+                    except Exception as exc:
+                        reason = _failure_reason(exc, 'azure')
+                        errors.append(reason)
+                        provider_failures.append({'provider': 'azure', 'reason': reason})
+                if translated is None and sarvam_key:
                     try:
                         translated = _translate_sarvam(chunk, sarvam_key)
                         providers_used.add('sarvam')
@@ -377,9 +425,10 @@ def translate_answer(result: dict) -> dict:
     used = sorted(providers_used)
     provider_label = 'hybrid' if len(used) > 1 else (used[0] if used else 'none')
     model_label = {
+        'azure': 'Azure Translator NMT',
         'sarvam': 'sarvam-translate:v1',
         'local': MODEL,
-        'hybrid': 'sarvam-translate:v1 + ' + MODEL,
+        'hybrid': 'Azure Translator / Sarvam / ' + MODEL,
     }.get(provider_label, info['model'])
     info.update({'provider': provider_label, 'model': model_label})
 
