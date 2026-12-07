@@ -635,11 +635,36 @@ def _assign_phase(heading: str) -> str | None:
 
 def _clean_text(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
-    # Correct a common OCR split in the fungicide name.
-    text = re.sub(r"\bThir\s*am\b", "Thiram", text, flags=re.IGNORECASE)
+    text = _normalize_agronomy_terms(text)
     text = re.sub(r"\bkg ha-1\b", "kg/ha", text, flags=re.IGNORECASE)
     text = re.sub(r"\bt ha-1\b", "t/ha", text, flags=re.IGNORECASE)
     return text
+
+
+def _normalize_agronomy_terms(text: str) -> str:
+    """Normalize recurring OCR/API translation artifacts in guide answers."""
+    out = str(text or "")
+    out = re.sub(r"\bENRICHED\s+FARM[\s-]+YARD[\s-]+MANURE\b", "समृद्ध गोबर की खाद", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bEFYM\b", "समृद्ध गोबर की खाद", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bFARM[\s-]+YARD[\s-]+MANURE\b", "गोबर की खाद", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bFYM\b", "गोबर की खाद", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bThir\s*am\b", "Thiram", out, flags=re.IGNORECASE)
+
+    ordinal = r"(?:st|nd|rd|th|थ|वां|वाँ|वीं|वें)?"
+    out = re.sub(
+        rf"(?<![A-Za-z0-9])(\d+){ordinal}\s*[-–]\s*(\d+){ordinal}\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)}–{m.group(2)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        rf"(?<![A-Za-z0-9])(\d+){ordinal}\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"\bDAS\b", "बुवाई के बाद के दिन", out, flags=re.IGNORECASE)
+    return out
 
 
 def _heading_key(heading: str) -> str:
@@ -679,20 +704,7 @@ def _translate_terms(text: str) -> str:
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
     for src, tgt in MONTH_REPLACEMENTS.items():
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
-    # DAS means days after sowing; render the timing as natural Hindi.
-    out = re.sub(
-        r"\b(\d+)\s*[-–]\s*(\d+)\s*DAS\b",
-        lambda m: f"बुवाई के {m.group(1)}–{m.group(2)} दिन बाद",
-        out,
-        flags=re.IGNORECASE,
-    )
-    out = re.sub(
-        r"\b(\d+)\s*DAS\b",
-        lambda m: f"बुवाई के {m.group(1)} दिन बाद",
-        out,
-        flags=re.IGNORECASE,
-    )
-    out = re.sub(r"\bDAS\b", "बुवाई के बाद के दिन", out, flags=re.IGNORECASE)
+    out = _normalize_agronomy_terms(out)
     out = re.sub(r"\bt/ha\b", "टन/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bkg/ha\b", "किग्रा/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhrs?\b", "घंटे", out, flags=re.IGNORECASE)
@@ -1852,9 +1864,14 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
             # sentences in natural Hindi from known guide patterns.
             label = _heading_label_hi(heading)
             category = _technical_category(heading)
-            if crop.lower() == "wheat" and (
-                "TOP DRESSING" in key_heading or "SEED TREATMENT" in key_heading
-            ):
+            if (
+                crop.lower() == "wheat"
+                and any(term in key_heading for term in (
+                    "TOP DRESSING", "SEED TREATMENT", "WEED MANAGEMENT",
+                ))
+            ) or any(term in key_heading for term in (
+                "APPLICATION OF FYM", "FYM OR COMPOST",
+            )):
                 recommendation = _summarize_block(crop, heading, body)
                 if recommendation:
                     row_key = _normalize_line_key(f"{category}|{recommendation}|{citation}")
@@ -1946,7 +1963,8 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
     if not any(grouped.values()) and not technical_rows:
         return "", {"deterministic_passages": 0, "translation_passages": 0}
 
-    return "\n".join(lines).strip(), {
+    answer = _normalize_agronomy_terms("\n".join(lines).strip())
+    return answer, {
         "deterministic_passages": deterministic_count,
         "translation_passages": translation_count,
     }
