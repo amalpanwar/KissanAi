@@ -1677,6 +1677,12 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     if "TOP DRESSING" in heading_key:
         if crop.lower() == "sugarcane":
             return f"{label}: नाइट्रोजन और पोटाश की ऊपरी खाद 30, 60 और 90 दिन पर भागों में दें।"
+        if crop.lower() == "wheat" and "crown root initiation" in text.lower():
+            timing = _extract_first(r"\(\s*([0-9]+\s*[-–]\s*[0-9]+\s*DAS)\s*\)", text) or "15–20 DAS"
+            return (
+                f"{label}: मुकुट जड़ बनने की अवस्था (CRI; {timing}) में "
+                "बची हुई आधी N की मात्रा दें।"
+            )
         timing = _extract_first(r"\((.*?)\)", text)
         if timing:
             return f"{label}: बचा हुआ आधा नाइट्रोजन {_translate_terms(timing)} पर दें।"
