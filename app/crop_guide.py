@@ -1409,6 +1409,20 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
         return f"{label}: {' '.join(parts) if parts else 'जरूरत होने पर micronutrient mixture सिफारिश के अनुसार दें।'}"
 
     if "SEED TREATMENT" in heading_key:
+        if crop.lower() == "wheat":
+            wheat_seed = re.search(
+                r"Treat the seeds?\s+with\s+(.+?)\s+at\s+([0-9.]+\s*g\s*/\s*kg)(?:\s+of\s+seeds?)?",
+                text, flags=re.IGNORECASE,
+            )
+            if wheat_seed:
+                chemicals, dose = wheat_seed.groups()
+                chemicals = re.sub(r"\bThir\s+am\b", "Thiram", chemicals, flags=re.IGNORECASE)
+                chemicals = re.sub(r"\s+or\s+", " या ", chemicals, flags=re.IGNORECASE).strip()
+                timing = "बुवाई से 24 घंटे पहले, " if "24 hours before sowing" in text.lower() else ""
+                return (
+                    f"{label}: {timing}बीजों को {chemicals} में से किसी एक से "
+                    f"{dose} प्रति किलोग्राम बीज की दर से उपचारित करें।"
+                )
         if "soaking seeds in 2%" in text.lower():
             soak = _extract_first(r"Soaking seeds in\s*(.*?)(?:\s*for|sowing)", text)
             hours = _extract_first(r"for\s*([0-9]+\s*hrs?)", text)
@@ -1613,12 +1627,12 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     if "WATER MANAGEMENT" in heading_key or heading_key == "IRRIGATION":
         if crop.lower() == "wheat":
             return (
-                f"{label}: मिट्टी और वर्षा के अनुसार 4-6 सिंचाइयाँ दें। गाइड कम से कम "
-                "5 सिंचाइयाँ इन अवस्थाओं में बताती है: बुवाई के तुरंत बाद; क्राउन रूट "
-                "इनिशिएशन (15-20 DAS); सक्रिय टिलरिंग (35-40 DAS); फूल आने पर "
-                "(50-55 DAS); और दाना भरने पर (70-75 DAS)। क्राउन रूट इनिशिएशन और "
-                "फूल आने की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय खेत में पानी "
-                "न रुकने दें।"
+                f"{label}: मिट्टी के प्रकार और वर्षा के अनुसार फसल को 4–6 सिंचाइयों की "
+                "आवश्यकता होती है। कम से कम 5 सिंचाइयाँ इन महत्वपूर्ण अवस्थाओं पर दें: "
+                "बुवाई के तुरंत बाद; मुकुट जड़ बनने की अवस्था (CRI; 15–20 DAS); "
+                "सक्रिय कल्ले बनने की अवस्था (35–40 DAS); फूल आने की अवस्था "
+                "(50–55 DAS); और दाना भरने की अवस्था (70–75 DAS)। CRI और फूल आने "
+                "की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय खेत में पानी न रुकने दें।"
             )
         irrig = _extract_first(r"requires\s*([0-9 \-]+)\s*irrigations", text)
         stage_text = _format_water_stages(text)
@@ -1787,18 +1801,39 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
             continue
         heading = str(passage.get("heading", "")).strip()
         body = source
+        if not heading:
+            inferred = re.match(
+                r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?([A-Z][A-Z0-9 /&()\-]{2,60}?):\s*",
+                source,
+            )
+            if inferred:
+                heading = inferred.group(1).strip()
         if heading:
-            body = re.sub(r"^" + re.escape(heading) + r"\s*:?\s*", "", body, count=1, flags=re.IGNORECASE)
+            body = re.sub(
+                r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?" + re.escape(heading) + r"\s*:?\s*",
+                "", body, count=1, flags=re.IGNORECASE,
+            )
         body = body.strip()
         page = str(passage.get("page") or "")
         citation = f"[PDF page {page}]" if page else ""
         key_heading = _heading_key(heading)
 
         if heading and technical_heading.search(key_heading):
-            # Keep the PDF wording and every named input/dose. Translate the
-            # prose after rendering it as separate, cited table rows.
+            # Keep named inputs and doses, while writing wheat instruction
+            # sentences in natural Hindi from known guide patterns.
             label = _heading_label_hi(heading)
             category = _technical_category(heading)
+            if crop.lower() == "wheat" and (
+                "TOP DRESSING" in key_heading or "SEED TREATMENT" in key_heading
+            ):
+                recommendation = _summarize_block(crop, heading, body)
+                if recommendation:
+                    row_key = _normalize_line_key(f"{category}|{recommendation}|{citation}")
+                    if row_key not in seen:
+                        seen.add(row_key)
+                        technical_rows.append((category, recommendation, citation))
+                    deterministic_count += 1
+                    continue
             row_text = f"{label}: {body}" if body else label
             for recommendation in _technical_recommendation_rows(row_text):
                 row_key = _normalize_line_key(f"{category}|{recommendation}|{citation}")
@@ -1811,8 +1846,10 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
 
         phase = _assign_phase(heading) or "early_growth"
         deterministic = _summarize_block(crop, heading, body) if heading and body else ""
-        source_numbers = set(re.findall(r"\d+(?:[.,:/–-]\d+)*", body))
-        rendered_numbers = set(re.findall(r"\d+(?:[.,:/–-]\d+)*", deterministic))
+        # Compare numeric values independently so equivalent OCR spacing such
+        # as "4 - 6" and "4-6" does not reject a grounded Hindi summary.
+        source_numbers = set(re.findall(r"\d+(?:\.\d+)?", body))
+        rendered_numbers = set(re.findall(r"\d+(?:\.\d+)?", deterministic))
         source_words = {word.casefold() for word in re.findall(r"[A-Za-z][A-Za-z0-9/().-]*", body)}
         rendered_words = {word.casefold() for word in re.findall(r"[A-Za-z][A-Za-z0-9/().-]*", deterministic)}
         # The wheat season summary deliberately retains official variety and
