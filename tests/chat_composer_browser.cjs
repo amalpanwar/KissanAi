@@ -100,6 +100,11 @@ async function freePort() {
     await page.getByRole('option', { name: 'Another village', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[data-testid="stJson"]')?.innerText.trim() === '[]');
     await input.waitFor();
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="stChatMessage"]').length === 0,
+      null,
+      { timeout: 10000 },
+    );
     assert.equal(await input.inputValue(), '');
     assert.equal(await page.getByTestId('stChatMessage').count(), 0);
     await page.getByRole('button', { name: 'Rerun unrelated control' }).click();
