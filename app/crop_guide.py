@@ -652,6 +652,12 @@ def _normalize_agronomy_terms(text: str) -> str:
 
     ordinal = r"(?:st|nd|rd|th|थ|वां|वाँ|वीं|वें)?"
     out = re.sub(
+        rf"(?<![A-Za-z0-9])(\d+){ordinal}\s*(?:and|और)\s*(\d+){ordinal}\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)} और {m.group(2)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
         rf"(?<![A-Za-z0-9])(\d+){ordinal}\s*[-–]\s*(\d+){ordinal}\s*DAS\b",
         lambda m: f"बुवाई के {m.group(1)}–{m.group(2)} दिन बाद",
         out,
