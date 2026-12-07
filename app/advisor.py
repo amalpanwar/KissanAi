@@ -518,7 +518,7 @@ class RAGAdvisor:
                 heading = str(passage.get("heading") or "").strip()
                 if not heading:
                     match = re.match(
-                        r"^\\s*(?:(?:\\d+|[IVX]+)[.)]?\\s*)?([A-Z][A-Z0-9 /&()\\-]{2,60}?):\\s*",
+                        r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?([A-Z][A-Z0-9 /&()\-]{2,60}?):\s*",
                         str(passage.get("text") or ""),
                     )
                     if match:
