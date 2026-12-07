@@ -635,6 +635,8 @@ def _assign_phase(heading: str) -> str | None:
 
 def _clean_text(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
+    # Correct a common OCR split in the fungicide name.
+    text = re.sub(r"\bThir\s*am\b", "Thiram", text, flags=re.IGNORECASE)
     text = re.sub(r"\bkg ha-1\b", "kg/ha", text, flags=re.IGNORECASE)
     text = re.sub(r"\bt ha-1\b", "t/ha", text, flags=re.IGNORECASE)
     return text
@@ -677,7 +679,20 @@ def _translate_terms(text: str) -> str:
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
     for src, tgt in MONTH_REPLACEMENTS.items():
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
-    out = re.sub(r"\bDAS\b", "दिन बाद बुवाई", out)
+    # DAS means days after sowing; render the timing as natural Hindi.
+    out = re.sub(
+        r"\b(\d+)\s*[-–]\s*(\d+)\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)}–{m.group(2)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        r"\b(\d+)\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"\bDAS\b", "बुवाई के बाद के दिन", out, flags=re.IGNORECASE)
     out = re.sub(r"\bt/ha\b", "टन/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bkg/ha\b", "किग्रा/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhrs?\b", "घंटे", out, flags=re.IGNORECASE)
@@ -986,6 +1001,19 @@ def _safe_render_block(crop: str, heading: str, body: str, phase: str) -> str:
         return f"{label}: खेत को अच्छी तरह तैयार करके मेड़-नाली व्यवस्था बनाएं।"
 
     if "SEED TREATMENT" in heading_key:
+        if crop.lower() == "wheat" and "24 hours before sowing" in body.lower():
+            chemicals = []
+            for name in re.findall(r"(?i)carbendazim|thir\s*am", body):
+                normalized = "Thiram" if name.lower().startswith("thir") else "Carbendazim"
+                if normalized not in chemicals:
+                    chemicals.append(normalized)
+            dose = _extract_first(r"(?i)([0-9.]+\s*g/kg(?:\s+of\s+seeds?)?)", body)
+            dose_text = (dose or "2 g/kg").replace(" of seeds", "").replace(" of seed", "")
+            chemical_text = " या ".join(chemicals) if chemicals else "Carbendazim या Thiram"
+            return (
+                f"{label}: बुवाई से 24 घंटे पहले बीज को {chemical_text} से "
+                f"{dose_text} बीज की दर से उपचारित करें।"
+            )
         chem_pat = re.compile(
             r"(?i)(carbendazim(?:\s*\d+%[A-Z]*)?|thiram|captan|carboxin|tricyclazole|pyroquilon|pseudomonas fluorescens|mancozeb(?:\s*\d+%[A-Z]*)?)"
         )
@@ -1409,6 +1437,20 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
         return f"{label}: {' '.join(parts) if parts else 'जरूरत होने पर micronutrient mixture सिफारिश के अनुसार दें।'}"
 
     if "SEED TREATMENT" in heading_key:
+        if crop.lower() == "wheat":
+            wheat_seed = re.search(
+                r"Treat the seeds?\s+with\s+(.+?)\s+at\s+([0-9.]+\s*g\s*/\s*kg)(?:\s+of\s+seeds?)?",
+                text, flags=re.IGNORECASE,
+            )
+            if wheat_seed:
+                chemicals, dose = wheat_seed.groups()
+                chemicals = re.sub(r"\bThir\s+am\b", "Thiram", chemicals, flags=re.IGNORECASE)
+                chemicals = re.sub(r"\s+or\s+", " या ", chemicals, flags=re.IGNORECASE).strip()
+                timing = "बुवाई से 24 घंटे पहले, " if "24 hours before sowing" in text.lower() else ""
+                return (
+                    f"{label}: {timing}बीजों को {chemicals} में से किसी एक से "
+                    f"{dose} प्रति किलोग्राम बीज की दर से उपचारित करें।"
+                )
         if "soaking seeds in 2%" in text.lower():
             soak = _extract_first(r"Soaking seeds in\s*(.*?)(?:\s*for|sowing)", text)
             hours = _extract_first(r"for\s*([0-9]+\s*hrs?)", text)
@@ -1603,22 +1645,23 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     if "WEED MANAGEMENT" in heading_key:
         if crop.lower() == "wheat" and "isoproturon" in text.lower():
             return (
-                f"{label}: यदि खरपतवारनाशी उपयोग करें, तो बुवाई के 3 दिन बाद (3 DAS) "
-                "PE Isoproturon 500 g/ha का पूर्व-अंकुरण छिड़काव करें और 35 DAS पर "
-                "एक बार हाथ से निराई करें। यदि खरपतवारनाशी उपयोग न करें, तो 20 और "
-                "35 DAS पर दो बार हाथ से निराई करें।"
+                f"{label}: यदि खरपतवारनाशी उपयोग करें, तो बुवाई के 3 दिन बाद "
+                "PE Isoproturon 500 g/ha का पूर्व-अंकुरण छिड़काव करें और "
+                "बुवाई के 35 दिन बाद एक बार हाथ से निराई करें। यदि खरपतवारनाशी "
+                "उपयोग न करें, तो बुवाई के 20 और 35 दिन बाद निराई करें।"
             )
         return f"{label}: 3 दिन बाद बुवाई पर प्री-इमर्जेन्स खरपतवारनाशी का छिड़काव करें। उसके बाद 20-35 दिन के बीच 1-2 बार निराई करें।"
 
     if "WATER MANAGEMENT" in heading_key or heading_key == "IRRIGATION":
         if crop.lower() == "wheat":
             return (
-                f"{label}: मिट्टी और वर्षा के अनुसार 4-6 सिंचाइयाँ दें। गाइड कम से कम "
-                "5 सिंचाइयाँ इन अवस्थाओं में बताती है: बुवाई के तुरंत बाद; क्राउन रूट "
-                "इनिशिएशन (15-20 DAS); सक्रिय टिलरिंग (35-40 DAS); फूल आने पर "
-                "(50-55 DAS); और दाना भरने पर (70-75 DAS)। क्राउन रूट इनिशिएशन और "
-                "फूल आने की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय खेत में पानी "
-                "न रुकने दें।"
+                f"{label}: मिट्टी के प्रकार और वर्षा के अनुसार फसल को 4–6 सिंचाइयों की "
+                "आवश्यकता होती है। कम से कम 5 सिंचाइयाँ इन महत्वपूर्ण अवस्थाओं पर दें: "
+                "बुवाई के तुरंत बाद; मुकुट जड़ बनने की अवस्था (बुवाई के 15–20 दिन बाद); "
+                "सक्रिय कल्ले बनने की अवस्था (बुवाई के 35–40 दिन बाद); फूल आने की अवस्था "
+                "(बुवाई के 50–55 दिन बाद); और दाना भरने की अवस्था (बुवाई के 70–75 दिन बाद)। "
+                "मुकुट जड़ बनने और फूल आने की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय "
+                "खेत में पानी न रुकने दें।"
             )
         irrig = _extract_first(r"requires\s*([0-9 \-]+)\s*irrigations", text)
         stage_text = _format_water_stages(text)
@@ -1677,6 +1720,12 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     if "TOP DRESSING" in heading_key:
         if crop.lower() == "sugarcane":
             return f"{label}: नाइट्रोजन और पोटाश की ऊपरी खाद 30, 60 और 90 दिन पर भागों में दें।"
+        if crop.lower() == "wheat" and "crown root initiation" in text.lower():
+            timing = _extract_first(r"\(\s*([0-9]+\s*[-–]\s*[0-9]+\s*DAS)\s*\)", text) or "15–20 DAS"
+            return (
+                f"{label}: मुकुट जड़ बनने की अवस्था में ({_translate_terms(timing)}), "
+                "नाइट्रोजन (N) की शेष आधी मात्रा दें।"
+            )
         timing = _extract_first(r"\((.*?)\)", text)
         if timing:
             return f"{label}: बचा हुआ आधा नाइट्रोजन {_translate_terms(timing)} पर दें।"
@@ -1781,18 +1830,39 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
             continue
         heading = str(passage.get("heading", "")).strip()
         body = source
+        if not heading:
+            inferred = re.match(
+                r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?([A-Z][A-Z0-9 /&()\-]{2,60}?):\s*",
+                source,
+            )
+            if inferred:
+                heading = inferred.group(1).strip()
         if heading:
-            body = re.sub(r"^" + re.escape(heading) + r"\s*:?\s*", "", body, count=1, flags=re.IGNORECASE)
-        body = body.strip()
+            body = re.sub(
+                r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?" + re.escape(heading) + r"\s*:?\s*",
+                "", body, count=1, flags=re.IGNORECASE,
+            )
+        body = _clean_text(body)
         page = str(passage.get("page") or "")
         citation = f"[PDF page {page}]" if page else ""
         key_heading = _heading_key(heading)
 
         if heading and technical_heading.search(key_heading):
-            # Keep the PDF wording and every named input/dose. Translate the
-            # prose after rendering it as separate, cited table rows.
+            # Keep named inputs and doses, while writing wheat instruction
+            # sentences in natural Hindi from known guide patterns.
             label = _heading_label_hi(heading)
             category = _technical_category(heading)
+            if crop.lower() == "wheat" and (
+                "TOP DRESSING" in key_heading or "SEED TREATMENT" in key_heading
+            ):
+                recommendation = _summarize_block(crop, heading, body)
+                if recommendation:
+                    row_key = _normalize_line_key(f"{category}|{recommendation}|{citation}")
+                    if row_key not in seen:
+                        seen.add(row_key)
+                        technical_rows.append((category, recommendation, citation))
+                    deterministic_count += 1
+                    continue
             row_text = f"{label}: {body}" if body else label
             for recommendation in _technical_recommendation_rows(row_text):
                 row_key = _normalize_line_key(f"{category}|{recommendation}|{citation}")
@@ -1805,8 +1875,10 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
 
         phase = _assign_phase(heading) or "early_growth"
         deterministic = _summarize_block(crop, heading, body) if heading and body else ""
-        source_numbers = set(re.findall(r"\d+(?:[.,:/–-]\d+)*", body))
-        rendered_numbers = set(re.findall(r"\d+(?:[.,:/–-]\d+)*", deterministic))
+        # Compare numeric values independently so equivalent OCR spacing such
+        # as "4 - 6" and "4-6" does not reject a grounded Hindi summary.
+        source_numbers = set(re.findall(r"\d+(?:\.\d+)?", body))
+        rendered_numbers = set(re.findall(r"\d+(?:\.\d+)?", deterministic))
         source_words = {word.casefold() for word in re.findall(r"[A-Za-z][A-Za-z0-9/().-]*", body)}
         rendered_words = {word.casefold() for word in re.findall(r"[A-Za-z][A-Za-z0-9/().-]*", deterministic)}
         # The wheat season summary deliberately retains official variety and

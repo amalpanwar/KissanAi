@@ -453,8 +453,14 @@ class RAGAdvisor:
 
     def _answer_crop_guide_from_sources(self, question: str) -> dict | None:
         """Retrieve crop-specific guide passages, rerank them, and draft a cited answer."""
-        from app.crop_guide import (CROP_ALIASES, _crop_guide_query_intents, _is_broad_cultivation_query,
-                                _resolve_crop_name, build_hybrid_crop_guide_answer)
+        from app.crop_guide import (
+            CROP_ALIASES,
+            _crop_guide_query_intents,
+            _crop_guide_topic,
+            _is_broad_cultivation_query,
+            _resolve_crop_name,
+            build_hybrid_crop_guide_answer,
+        )
 
         crop = _resolve_crop_name(question)
         try:
@@ -495,8 +501,62 @@ class RAGAdvisor:
                 score -= 5.0
             ranked.append((score, -order, {**passage, "score": score}))
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        passages = [item[2] for item in ranked[:8]]
         broad_overview = _is_broad_cultivation_query(question) or not _crop_guide_query_intents(question)
+        if broad_overview and crop:
+            # Cover the cultivation cycle before filling remaining slots by
+            # rerank score. A broad "how to grow" answer needs harvest and
+            # inputs even when their wording has low lexical overlap with Hindi.
+            topic_limits = {
+                "climate": 1, "preparation": 1, "variety": 1, "seed": 1,
+                "sowing": 1, "nutrition": 2, "water": 1, "weed": 1,
+                "protection": 1, "harvest": 1,
+            }
+            selected = []
+            selected_keys = set()
+
+            def overview_topic(passage):
+                heading = str(passage.get("heading") or "").strip()
+                if not heading:
+                    match = re.match(
+                        r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?([A-Z][A-Z0-9 /&()\-]{2,60}?):\s*",
+                        str(passage.get("text") or ""),
+                    )
+                    if match:
+                        heading = match.group(1).strip()
+                return _crop_guide_topic(heading)
+
+            def add_passage(item):
+                passage = item[2]
+                key = (
+                    str(passage.get("source_file") or ""),
+                    str(passage.get("page") or ""),
+                    str(passage.get("heading") or ""),
+                    str(passage.get("text") or "")[:160],
+                )
+                if key in selected_keys:
+                    return False
+                selected_keys.add(key)
+                selected.append(passage)
+                return True
+
+            for topic, limit in topic_limits.items():
+                added = 0
+                for item in ranked:
+                    if overview_topic(item[2]) != topic:
+                        continue
+                    if item[2].get("ocr_noise"):
+                        continue
+                    if add_passage(item):
+                        added += 1
+                        if added >= limit:
+                            break
+            for item in ranked:
+                if len(selected) >= 12:
+                    break
+                add_passage(item)
+            passages = selected
+        else:
+            passages = [item[2] for item in ranked[:8]]
         if crop:
             hybrid_answer, hybrid_stats = build_hybrid_crop_guide_answer(crop, passages)
             overview_fallback_used = False
