@@ -670,6 +670,74 @@ def _normalize_agronomy_terms(text: str) -> str:
         flags=re.IGNORECASE,
     )
     out = re.sub(r"\bDAS\b", "बुवाई के बाद के दिन", out, flags=re.IGNORECASE)
+    return _join_ocr_split_words(out)
+
+
+@lru_cache(maxsize=1)
+def _crop_guide_english_vocabulary() -> frozenset[str]:
+    """Build a local vocabulary for safely repairing OCR-split guide words."""
+    vocabulary: set[str] = set()
+    try:
+        guide_text = read_pdf_text(GUIDE_PDF)
+        vocabulary.update(
+            word.casefold()
+            for word in re.findall(r"[A-Za-z][A-Za-z'-]*", guide_text)
+            if len(word) >= 3
+        )
+    except Exception:
+        pass
+
+    sources: list[str] = []
+    sources.extend(str(term) for term in TERM_REPLACEMENTS)
+    sources.extend(str(item) for values in HEADING_PATTERNS.values() for item in values)
+    sources.extend(str(alias) for aliases in CROP_ALIASES.values() for alias in aliases)
+    try:
+        sources.extend(str(item) for item in _allowed_english_terms("Wheat"))
+    except Exception:
+        pass
+    sources.extend(
+        "Thiram Carbendazim Carboxin Isoproturon irrigation depending fertilizer "
+        "fertiliser cultivation management application harvesting sowing treatment "
+        "compost enriched manure nitrogen phosphorus potassium"
+        .split()
+    )
+    for source in sources:
+        vocabulary.update(
+            word.casefold()
+            for word in re.findall(r"[A-Za-z][A-Za-z'-]*", source)
+            if len(word) >= 3
+        )
+    return frozenset(vocabulary)
+
+
+def _join_ocr_split_words(text: str) -> str:
+    """Join adjacent fragments only when the fused word is in the guide vocabulary."""
+    out = str(text or "")
+    vocabulary = _crop_guide_english_vocabulary()
+    protected = {
+        "a", "an", "and", "as", "at", "be", "by", "do", "for", "from",
+        "he", "her", "his", "i", "if", "in", "is", "it", "me", "my",
+        "no", "of", "on", "or", "our", "she", "so", "the", "to", "up",
+        "us", "we", "you",
+    }
+    pattern = re.compile(r"(?<![A-Za-z])([A-Za-z]{2,})[ \t]+([A-Za-z]{2,})(?![A-Za-z])")
+
+    def repair(match: re.Match[str]) -> str:
+        left, right = match.group(1), match.group(2)
+        fused = left + right
+        if left.casefold() in protected or right.casefold() in protected:
+            return match.group(0)
+        if fused.casefold() not in vocabulary:
+            return match.group(0)
+        if left.casefold() in vocabulary and right.casefold() in vocabulary:
+            return match.group(0)
+        return fused
+
+    for _ in range(4):
+        repaired = pattern.sub(repair, out)
+        if repaired == out:
+            break
+        out = repaired
     return out
 
 
