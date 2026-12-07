@@ -988,11 +988,11 @@ def _safe_render_block(crop: str, heading: str, body: str, phase: str) -> str:
     if "SEED TREATMENT" in heading_key:
         if crop.lower() == "wheat" and "24 hours before sowing" in body.lower():
             chemicals = []
-            for name in re.findall(r"(?i)carbendazim|thir\\s*am", body):
+            for name in re.findall(r"(?i)carbendazim|thir\s*am", body):
                 normalized = "Thiram" if name.lower().startswith("thir") else "Carbendazim"
                 if normalized not in chemicals:
                     chemicals.append(normalized)
-            dose = _extract_first(r"(?i)([0-9.]+\\s*g/kg(?:\\s+of\\s+seeds?)?)", body)
+            dose = _extract_first(r"(?i)([0-9.]+\s*g/kg(?:\s+of\s+seeds?)?)", body)
             dose_text = (dose or "2 g/kg").replace(" of seeds", "").replace(" of seed", "")
             chemical_text = " या ".join(chemicals) if chemicals else "Carbendazim या Thiram"
             return (
