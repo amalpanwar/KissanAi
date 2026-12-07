@@ -635,6 +635,8 @@ def _assign_phase(heading: str) -> str | None:
 
 def _clean_text(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
+    # Correct a common OCR split in the fungicide name.
+    text = re.sub(r"\bThir\s*am\b", "Thiram", text, flags=re.IGNORECASE)
     text = re.sub(r"\bkg ha-1\b", "kg/ha", text, flags=re.IGNORECASE)
     text = re.sub(r"\bt ha-1\b", "t/ha", text, flags=re.IGNORECASE)
     return text
@@ -677,7 +679,20 @@ def _translate_terms(text: str) -> str:
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
     for src, tgt in MONTH_REPLACEMENTS.items():
         out = re.sub(re.escape(src), tgt, out, flags=re.IGNORECASE)
-    out = re.sub(r"\bDAS\b", "दिन बाद बुवाई", out)
+    # DAS means days after sowing; render the timing as natural Hindi.
+    out = re.sub(
+        r"\b(\d+)\s*[-–]\s*(\d+)\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)}–{m.group(2)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        r"\b(\d+)\s*DAS\b",
+        lambda m: f"बुवाई के {m.group(1)} दिन बाद",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"\bDAS\b", "बुवाई के बाद के दिन", out, flags=re.IGNORECASE)
     out = re.sub(r"\bt/ha\b", "टन/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bkg/ha\b", "किग्रा/हेक्टेयर", out, flags=re.IGNORECASE)
     out = re.sub(r"\bhrs?\b", "घंटे", out, flags=re.IGNORECASE)
@@ -1630,10 +1645,10 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     if "WEED MANAGEMENT" in heading_key:
         if crop.lower() == "wheat" and "isoproturon" in text.lower():
             return (
-                f"{label}: यदि खरपतवारनाशी उपयोग करें, तो बुवाई के 3 दिन बाद (3 DAS) "
-                "PE Isoproturon 500 g/ha का पूर्व-अंकुरण छिड़काव करें और 35 DAS पर "
-                "एक बार हाथ से निराई करें। यदि खरपतवारनाशी उपयोग न करें, तो 20 और "
-                "35 DAS पर दो बार हाथ से निराई करें।"
+                f"{label}: यदि खरपतवारनाशी उपयोग करें, तो बुवाई के 3 दिन बाद "
+                "PE Isoproturon 500 g/ha का पूर्व-अंकुरण छिड़काव करें और "
+                "बुवाई के 35 दिन बाद एक बार हाथ से निराई करें। यदि खरपतवारनाशी "
+                "उपयोग न करें, तो बुवाई के 20 और 35 दिन बाद निराई करें।"
             )
         return f"{label}: 3 दिन बाद बुवाई पर प्री-इमर्जेन्स खरपतवारनाशी का छिड़काव करें। उसके बाद 20-35 दिन के बीच 1-2 बार निराई करें।"
 
@@ -1642,10 +1657,11 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
             return (
                 f"{label}: मिट्टी के प्रकार और वर्षा के अनुसार फसल को 4–6 सिंचाइयों की "
                 "आवश्यकता होती है। कम से कम 5 सिंचाइयाँ इन महत्वपूर्ण अवस्थाओं पर दें: "
-                "बुवाई के तुरंत बाद; मुकुट जड़ बनने की अवस्था (CRI; 15–20 DAS); "
-                "सक्रिय कल्ले बनने की अवस्था (35–40 DAS); फूल आने की अवस्था "
-                "(50–55 DAS); और दाना भरने की अवस्था (70–75 DAS)। CRI और फूल आने "
-                "की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय खेत में पानी न रुकने दें।"
+                "बुवाई के तुरंत बाद; मुकुट जड़ बनने की अवस्था (बुवाई के 15–20 दिन बाद); "
+                "सक्रिय कल्ले बनने की अवस्था (बुवाई के 35–40 दिन बाद); फूल आने की अवस्था "
+                "(बुवाई के 50–55 दिन बाद); और दाना भरने की अवस्था (बुवाई के 70–75 दिन बाद)। "
+                "मुकुट जड़ बनने और फूल आने की अवस्थाएँ सबसे महत्वपूर्ण हैं। अंकुरण के समय "
+                "खेत में पानी न रुकने दें।"
             )
         irrig = _extract_first(r"requires\s*([0-9 \-]+)\s*irrigations", text)
         stage_text = _format_water_stages(text)
@@ -1707,7 +1723,7 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
         if crop.lower() == "wheat" and "crown root initiation" in text.lower():
             timing = _extract_first(r"\(\s*([0-9]+\s*[-–]\s*[0-9]+\s*DAS)\s*\)", text) or "15–20 DAS"
             return (
-                f"{label}: क्राउन रूट इनिशिएशन अवस्था में ({timing}), "
+                f"{label}: मुकुट जड़ बनने की अवस्था में ({_translate_terms(timing)}), "
                 "नाइट्रोजन (N) की शेष आधी मात्रा दें।"
             )
         timing = _extract_first(r"\((.*?)\)", text)
@@ -1826,7 +1842,7 @@ def build_hybrid_crop_guide_answer(crop: str, passages: list[dict[str, Any]]) ->
                 r"^\s*(?:(?:\d+|[IVX]+)[.)]?\s*)?" + re.escape(heading) + r"\s*:?\s*",
                 "", body, count=1, flags=re.IGNORECASE,
             )
-        body = body.strip()
+        body = _clean_text(body)
         page = str(passage.get("page") or "")
         citation = f"[PDF page {page}]" if page else ""
         key_heading = _heading_key(heading)
