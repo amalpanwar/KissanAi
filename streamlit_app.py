@@ -3084,7 +3084,7 @@ def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
     with st.expander("इस उत्तर पर प्रतिक्रिया दें / Give feedback", expanded=False):
         rating = st.radio(
             "Was this answer helpful?",
-            ["Helpful", "Not helpful", "Provide correction"],
+            ["Helpful / Correct", "Not helpful", "Provide correction"],
             key=f"rating_{query_log_id}",
             horizontal=True,
         )
@@ -3094,6 +3094,7 @@ def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
             ["सामान्य उपयोगिता", "हिंदी और अनुवाद", "जानकारी की शुद्धता", "छूटी हुई जानकारी", "उत्तर की लंबाई / प्रस्तुति"],
             key=f"feedback_area_{query_log_id}",
         )
+        feedback_rating = "helpful" if rating == "Helpful / Correct" else rating.lower().replace(" ", "_")
         if rating in {"Not helpful", "Provide correction"}:
             correction = st.text_area(
                 "What should the answer say instead?",
@@ -3114,7 +3115,7 @@ def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
                 correction=correction,
                 topic=topic,
                 references=item.get("references", []),
-                rating=rating.lower().replace(" ", "_"),
+                rating=feedback_rating,
             )
             payload["notes"] = f"Feedback area: {improvement}. " + payload["notes"]
             feedback_id = save_feedback(
@@ -3122,7 +3123,7 @@ def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
                 {
                     "query_log_id": query_log_id,
                     "user_id": user.get("id"),
-                    "rating": rating.lower().replace(" ", "_"),
+                    "rating": feedback_rating,
                     "correction_text": correction.strip(),
                     "validation_status": payload["status"],
                     "validation_method": payload["method"],
@@ -3130,6 +3131,7 @@ def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
                     "evidence": payload["evidence"],
                     "guardrail_flags": payload["guardrail_flags"],
                     "is_training_eligible": payload["training_eligible"],
+                    "english_source_chunks": item.get("english_source_chunks", []),
                 },
             )
             export_training_feedback(cfg.paths["sqlite_db"], TRAINING_FEEDBACK_PATH)
@@ -3720,6 +3722,11 @@ if user_query:
                 + f"जिला: {resolved_district} | मौसम: {season_for_query} | पसंदीदा फसल: {preferred_crop_for_query or 'कोई नहीं'} | "
                 f"किसान का प्रश्न: {question_for_advisor}"
             )
+            approved_feedback_answer = db_mod.get_approved_feedback_answer(
+                cfg.paths["sqlite_db"], composed_query
+            )
+            if approved_feedback_answer is not None:
+                intent_price = False
 
             explicit_place = bool(extract_place_from_query(user_query))
             explicit_district = False
@@ -4149,7 +4156,8 @@ if user_query:
                 direct_crop_followup = None
                 direct_crop_protection_followup = None
                 if (
-                    not agentic_enabled
+                    approved_feedback_answer is None
+                    and not agentic_enabled
                     and not NEWS_INTENT.search(user_query)
                     and (
                         crop_guide_followup_detected
@@ -4189,7 +4197,9 @@ if user_query:
                             "retrieved": pesticide_result.get("retrieved", []),
                             "topic": "pesticide",
                         }
-                if agentic_enabled:
+                if approved_feedback_answer is not None:
+                    result = approved_feedback_answer
+                elif agentic_enabled:
                     with st.spinner("Checking sources and coordinating specialists..."):
                         result = advisor.answer(composed_query)
                 elif direct_crop_followup is not None:
@@ -4253,7 +4263,8 @@ if user_query:
                             "topic": "pesticide",
                         }
                 from app.hindi_translation import translate_answer
-                result = translate_answer(result)
+                if approved_feedback_answer is None:
+                    result = translate_answer(result)
                 final_answer = result["answer"]
                 topic = result.get("topic") or "rag"
                 query_log_id = log_query_answer(
