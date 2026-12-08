@@ -712,7 +712,7 @@ def feedback_exists(db_path: str | Path, query_log_id: int, user_id: int | None 
 
 def _approved_answer_cache_key(composed_query: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(composed_query or "")).casefold()
-    normalized = re.sub(r"[^\\w]+", " ", normalized, flags=re.UNICODE)
+    normalized = re.sub(r"[^\w]+", " ", normalized, flags=re.UNICODE)
     normalized = " ".join(normalized.split())
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
 
