@@ -1,8 +1,8 @@
 {
   "status": "success",
-  "message": "Updated Agmarknet CSV, catalog and SQLite through 2026-12-07.",
-  "before_latest": "2026-12-06",
-  "after_latest": "2026-12-07",
+  "message": "Updated Agmarknet CSV, catalog and SQLite through 2026-12-08.",
+  "before_latest": "2026-12-07",
+  "after_latest": "2026-12-08",
   "mode": "auto",
   "lookback_days_requested": 3,
   "attempts": [
@@ -13,12 +13,12 @@
         "status": "success",
         "message": "Saved rows successfully.",
         "mode": "dashboard",
-        "from_date": "2026-12-04",
-        "to_date": "2026-12-07",
-        "started_at": "2026-12-07T09:38:25.732412",
-        "completed_at": "2026-12-07T09:39:22.202861",
-        "rows_saved": 206649,
-        "raw_rows": 1478,
+        "from_date": "2026-12-05",
+        "to_date": "2026-12-08",
+        "started_at": "2026-12-08T11:45:24.393377",
+        "completed_at": "2026-12-08T11:46:18.055109",
+        "rows_saved": 207007,
+        "raw_rows": 1501,
         "failure_count": 0,
         "out": "/home/runner/work/KissanAi/KissanAi/data/raw/live/agmarknet_report.csv",
         "fail_log": "data/raw/live/agmarknet_failures.csv",
@@ -57,6 +57,6 @@
       }
     }
   ],
-  "updated_at": "2026-12-07T15:09:24.420658+05:30",
+  "updated_at": "2026-12-08T17:16:20.387494+05:30",
   "return_code": 0
 }
