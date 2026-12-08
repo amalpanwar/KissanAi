@@ -4180,7 +4180,8 @@ if user_query:
                             "topic": "crop_guide_followup",
                         }
                 if (
-                    not agentic_enabled
+                    approved_feedback_answer is None
+                    and not agentic_enabled
                     and not NEWS_INTENT.search(user_query)
                     and direct_crop_followup is None
                     and can_use_pesticide_followup_context
@@ -4225,7 +4226,8 @@ if user_query:
                                 "topic": "clarification",
                             }
                 if (
-                    not agentic_enabled
+                    approved_feedback_answer is None
+                    and not agentic_enabled
                     and not NEWS_INTENT.search(user_query)
                     and str(result.get("topic") or "").strip().lower() == "weather"
                     and (crop_guide_followup_detected or _looks_like_crop_water_followup(user_query, advisor))
@@ -4245,7 +4247,8 @@ if user_query:
                             "topic": "crop_guide_followup",
                         }
                 if (
-                    not agentic_enabled
+                    approved_feedback_answer is None
+                    and not agentic_enabled
                     and not NEWS_INTENT.search(user_query)
                     and str(result.get("topic") or "").strip().lower() == "weather"
                     and can_use_pesticide_followup_context
