@@ -778,9 +778,7 @@ def _cache_helpful_answer(cur: sqlite3.Cursor, query_log_id: int, row: dict[str,
         return
     answer = str(query["answer_text"] or "").strip()
     topic = str(query["topic"] or "rag").strip().lower()
-    if len(answer) < 40 or topic in {"clarification", "greeting", "runtime_error"}:
-        return
-    if any(marker in answer for marker in ("तकनीकी समस्या आई", "उत्तर तैयार नहीं हो सका", "कृपया फिर प्रयास करें")):
+    if not answer:
         return
     key = _approved_answer_cache_key(str(query["composed_query"] or ""))
     if not key:
