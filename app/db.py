@@ -5,6 +5,9 @@ import hmac
 import json
 import os
 import sqlite3
+import re
+import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +157,19 @@ DDL = [
         FOREIGN KEY(query_log_id) REFERENCES query_logs(id),
         FOREIGN KEY(user_id) REFERENCES users(id),
         FOREIGN KEY(reviewed_by_user_id) REFERENCES users(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS approved_feedback_answers (
+        cache_key TEXT PRIMARY KEY,
+        topic TEXT,
+        answer_text TEXT NOT NULL,
+        references_json TEXT NOT NULL DEFAULT '[]',
+        english_source_chunks_json TEXT NOT NULL DEFAULT '[]',
+        source_query_log_id INTEGER,
+        expires_at REAL NOT NULL,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(source_query_log_id) REFERENCES query_logs(id)
     )
     """,
 ]
@@ -694,6 +710,107 @@ def feedback_exists(db_path: str | Path, query_log_id: int, user_id: int | None 
         conn.close()
 
 
+def _approved_answer_cache_key(composed_query: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(composed_query or "")).casefold()
+    normalized = re.sub(r"[^\w]+", " ", normalized, flags=re.UNICODE)
+    normalized = " ".join(normalized.split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
+
+
+def _approved_answer_cache_ttl(topic: str) -> int:
+    topic = str(topic or "").strip().lower()
+    if topic in {"crop_guide", "crop_guide_followup", "agronomy", "rag"}:
+        return 180 * 24 * 60 * 60
+    if topic in {"price", "market_price", "msp", "weather"}:
+        return 15 * 60
+    if topic == "news":
+        return 6 * 60 * 60
+    return 24 * 60 * 60
+
+
+def get_approved_feedback_answer(db_path: str | Path, composed_query: str) -> dict[str, Any] | None:
+    key = _approved_answer_cache_key(composed_query)
+    if not key:
+        return None
+    conn = get_conn(db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT topic, answer_text, references_json, english_source_chunks_json,
+                   source_query_log_id
+            FROM approved_feedback_answers
+            WHERE cache_key = ? AND expires_at > ?
+            LIMIT 1
+            """,
+            (key, time.time()),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "answer": row["answer_text"],
+            "topic": row["topic"] or "rag",
+            "references": json.loads(row["references_json"] or "[]"),
+            "english_source_chunks": json.loads(row["english_source_chunks_json"] or "[]"),
+            "retrieved": [],
+            "approved_feedback_cache_hit": True,
+            "approved_feedback_source_query_log_id": row["source_query_log_id"],
+            "translation": {
+                "provider": "approved_feedback_cache",
+                "model": "user-approved-answer",
+                "status": "cached",
+            },
+        }
+    except (sqlite3.Error, OSError, json.JSONDecodeError):
+        return None
+    finally:
+        conn.close()
+
+
+def _cache_helpful_answer(cur: sqlite3.Cursor, query_log_id: int, row: dict[str, Any]) -> None:
+    cur.execute(
+        "SELECT composed_query, topic, answer_text, references_json FROM query_logs WHERE id = ? LIMIT 1",
+        (query_log_id,),
+    )
+    query = cur.fetchone()
+    if query is None:
+        return
+    answer = str(query["answer_text"] or "").strip()
+    topic = str(query["topic"] or "rag").strip().lower()
+    if not answer:
+        return
+    key = _approved_answer_cache_key(str(query["composed_query"] or ""))
+    if not key:
+        return
+    source_chunks = json.dumps(row.get("english_source_chunks") or [], ensure_ascii=False)
+    cur.execute(
+        """
+        INSERT INTO approved_feedback_answers (
+            cache_key, topic, answer_text, references_json,
+            english_source_chunks_json, source_query_log_id, expires_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            topic = excluded.topic,
+            answer_text = excluded.answer_text,
+            references_json = excluded.references_json,
+            english_source_chunks_json = excluded.english_source_chunks_json,
+            source_query_log_id = excluded.source_query_log_id,
+            expires_at = excluded.expires_at,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (
+            key,
+            topic,
+            answer,
+            query["references_json"] or "[]",
+            source_chunks,
+            query_log_id,
+            time.time() + _approved_answer_cache_ttl(topic),
+        ),
+    )
+
+
 def save_feedback(db_path: str | Path, row: dict[str, Any]) -> int | None:
     conn = get_conn(db_path)
     try:
@@ -719,9 +836,13 @@ def save_feedback(db_path: str | Path, row: dict[str, Any]) -> int | None:
                 int(row.get("is_training_eligible", 0)),
             ),
         )
+        feedback_id = int(cur.lastrowid)
+        if str(row.get("rating", "")).strip().lower() in {"helpful", "correct", "helpful_correct"}:
+            _cache_helpful_answer(cur, int(row.get("query_log_id") or 0), row)
         conn.commit()
-        return int(cur.lastrowid)
+        return feedback_id
     except Exception:
+        conn.rollback()
         return None
     finally:
         conn.close()
