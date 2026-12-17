@@ -2975,12 +2975,54 @@ def render_auth_sidebar(db_path: str) -> None:
     st.caption("Corrections are validated against local sources before they are reused for future tuning.")
 
 
+def render_approved_cache_storage(db_path: str, target) -> None:
+    if (current_user() or {}).get("role") != "admin":
+        return
+    from app import approved_cache_azure as azure_cache
+
+    with target.expander("Approved answer storage", expanded=False):
+        st.caption(
+            "Approved answers are stored in SQLite. Azure mirroring stops at "
+            "00:00 IST on 3 January 2027."
+        )
+        if azure_cache.configuration() is not None:
+            if st.button("Sync Azure answers to SQLite", key="sync_approved_cache"):
+                count = db_mod.sync_azure_approved_cache(db_path)
+                if count is None:
+                    st.warning("Sync is busy or unavailable. Check the cache configuration and try again.")
+                else:
+                    st.success(f"Synced {count} updated answers.")
+        else:
+            st.caption("Azure answer mirroring is inactive.")
+        st.caption(
+            "Download a backup before the cutoff. Backups can contain sensitive answer text. "
+            "Keep them private and review before adding any file to the repository."
+        )
+        st.download_button(
+            "Download approved answers",
+            data=db_mod.export_approved_cache(db_path),
+            file_name="kisaanai-approved-answers.json",
+            mime="application/json",
+            key="download_approved_cache",
+        )
+        upload = st.file_uploader(
+            "Restore an approved-answer backup", type=["json"], key="upload_approved_cache"
+        )
+        if upload is not None and st.button("Restore backup", key="restore_approved_cache"):
+            try:
+                count = db_mod.import_approved_cache(db_path, upload.getvalue())
+                st.success(f"Restored {count} updated answers.")
+            except (ValueError, OSError, sqlite3.Error):
+                st.error("The backup could not be restored. Check its format and size.")
+
+
 def render_admin_feedback_queue(db_path: str, *, use_sidebar: bool = True) -> None:
     user = current_user() or {}
     if user.get("role") != "admin":
         return
     queue = get_feedback_queue(db_path, limit=12)
     target = st.sidebar if use_sidebar else st
+    render_approved_cache_storage(db_path, target)
     with target.expander("Feedback Review Queue", expanded=False):
         if not queue:
             st.write("No feedback waiting for review.")

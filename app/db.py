@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
+import threading
+from functools import lru_cache
 import hmac
 import json
 import os
@@ -204,6 +208,8 @@ def init_db(db_path: str | Path) -> None:
         conn.commit()
     finally:
         conn.close()
+    _load_approved_seed(db_path)
+    _start_azure_cache_sync(db_path)
 
 
 def _ensure_column(cur: sqlite3.Cursor, table: str, column: str, ddl: str) -> None:
@@ -710,10 +716,17 @@ def feedback_exists(db_path: str | Path, query_log_id: int, user_id: int | None 
         conn.close()
 
 
+_CACHE_LOG = logging.getLogger(__name__)
+_AZURE_SYNC_LOCK = threading.Lock()
+_AZURE_SYNC_STATE_LOCK = threading.Lock()
+_AZURE_SYNC_ATTEMPTS: dict[str, float] = {}
+_APPROVED_FORMAT = "kisaanai-approved-answers-v1"
+_APPROVED_SEED = Path(__file__).resolve().parents[1] / "data" / "approved_answers_seed.json"
+
+
 def _approved_answer_cache_key(composed_query: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(composed_query or "")).casefold()
-    normalized = re.sub(r"[^\w]+", " ", normalized, flags=re.UNICODE)
-    normalized = " ".join(normalized.split())
+    normalized = " ".join(normalized.split()).rstrip(" ?!।")
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
 
 
@@ -728,62 +741,236 @@ def _approved_answer_cache_ttl(topic: str) -> int:
     return 24 * 60 * 60
 
 
+def _approved_record_from_row(row: sqlite3.Row) -> dict:
+    return {
+        "cache_key": row["cache_key"],
+        "topic": row["topic"] or "rag",
+        "answer_text": row["answer_text"],
+        "references": json.loads(row["references_json"] or "[]"),
+        "english_source_chunks": json.loads(row["english_source_chunks_json"] or "[]"),
+        "expires_at": row["expires_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _clean_approved_record(record: dict) -> dict | None:
+    if not isinstance(record, dict):
+        return None
+    key = record.get("cache_key")
+    answer = record.get("answer_text")
+    refs = record.get("references", [])
+    chunks = record.get("english_source_chunks", [])
+    stamp = record.get("updated_at")
+    try:
+        expires = float(record.get("expires_at", 0))
+    except (ValueError, TypeError):
+        return None
+    if (
+        not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+        or not isinstance(answer, str) or not answer.strip()
+        or not isinstance(refs, list) or not isinstance(chunks, list)
+        or not isinstance(stamp, str)
+        or not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", stamp)
+        or not math.isfinite(expires) or expires <= time.time()
+    ):
+        return None
+    cleaned = {
+        "cache_key": key,
+        "topic": str(record.get("topic") or "rag")[:100],
+        "answer_text": answer,
+        "references": refs,
+        "english_source_chunks": chunks,
+        "expires_at": expires,
+        "updated_at": stamp,
+    }
+    try:
+        if len(json.dumps(cleaned, ensure_ascii=False).encode("utf-8")) > 1024 * 1024:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return cleaned
+
+
+def _store_approved_records(db_path: str | Path, records: list[dict]) -> int:
+    cleaned = [item for record in records if (item := _clean_approved_record(record)) is not None]
+    if not cleaned:
+        return 0
+    conn = get_conn(db_path)
+    try:
+        cur = conn.cursor()
+        changed = 0
+        for item in cleaned:
+            cur.execute(
+                """
+                INSERT INTO approved_feedback_answers (
+                    cache_key, topic, answer_text, references_json, english_source_chunks_json,
+                    source_query_log_id, expires_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    topic = excluded.topic,
+                    answer_text = excluded.answer_text,
+                    references_json = excluded.references_json,
+                    english_source_chunks_json = excluded.english_source_chunks_json,
+                    source_query_log_id = NULL,
+                    expires_at = excluded.expires_at,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at > COALESCE(approved_feedback_answers.updated_at, '')
+                """,
+                (
+                    item["cache_key"], item["topic"], item["answer_text"],
+                    json.dumps(item["references"], ensure_ascii=False),
+                    json.dumps(item["english_source_chunks"], ensure_ascii=False),
+                    item["expires_at"], item["updated_at"],
+                ),
+            )
+            changed += max(0, cur.rowcount)
+        conn.commit()
+        return changed
+    finally:
+        conn.close()
+
+
+def export_approved_cache(db_path: str | Path) -> bytes:
+    conn = get_conn(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM approved_feedback_answers WHERE expires_at > ? ORDER BY cache_key",
+            (time.time(),),
+        ).fetchall()
+        payload = {"format": _APPROVED_FORMAT, "answers": [_approved_record_from_row(row) for row in rows]}
+        return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    finally:
+        conn.close()
+
+
+def import_approved_cache(db_path: str | Path, data: bytes) -> int:
+    if len(data) > 32 * 1024 * 1024:
+        raise ValueError("Backup exceeds 32 MB.")
+    try:
+        payload = json.loads(data)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("Invalid backup JSON.") from exc
+    if (
+        not isinstance(payload, dict) or payload.get("format") != _APPROVED_FORMAT
+        or not isinstance(payload.get("answers"), list) or len(payload["answers"]) > 20_000
+    ):
+        raise ValueError("Unrecognized approved-answer backup.")
+    return _store_approved_records(db_path, payload["answers"])
+
+
+@lru_cache(maxsize=8)
+def _load_seed_once(db_path: str, seed_path: str, modified_ns: int) -> None:
+    import_approved_cache(db_path, Path(seed_path).read_bytes())
+
+
+def _load_approved_seed(db_path: str | Path) -> None:
+    try:
+        if _APPROVED_SEED.is_file():
+            _load_seed_once(str(db_path), str(_APPROVED_SEED), _APPROVED_SEED.stat().st_mtime_ns)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        _CACHE_LOG.warning("Approved-answer seed could not be loaded (%s)", type(exc).__name__)
+
+
+def sync_azure_approved_cache(db_path: str | Path, config: tuple[str, str] | None = None) -> int | None:
+    from app import approved_cache_azure as azure_cache
+
+    config = config or azure_cache.configuration()
+    if config is None or not _AZURE_SYNC_LOCK.acquire(blocking=False):
+        return None
+    try:
+        count = 0
+        batch = []
+        for record in azure_cache.records(config):
+            batch.append(record)
+            if len(batch) >= 100:
+                count += _store_approved_records(db_path, batch)
+                batch = []
+        return count + _store_approved_records(db_path, batch)
+    except Exception as exc:
+        _CACHE_LOG.info("Approved cache sync unavailable (%s)", type(exc).__name__)
+        return None
+    finally:
+        _AZURE_SYNC_LOCK.release()
+
+
+def _start_azure_cache_sync(db_path: str | Path) -> None:
+    from app import approved_cache_azure as azure_cache
+
+    config = azure_cache.configuration()
+    if config is None:
+        return
+    path = str(db_path)
+    with _AZURE_SYNC_STATE_LOCK:
+        now = time.monotonic()
+        previous = _AZURE_SYNC_ATTEMPTS.get(path)
+        if previous is not None and now - previous < 86400:
+            return
+        _AZURE_SYNC_ATTEMPTS[path] = now
+    threading.Thread(
+        target=sync_azure_approved_cache, args=(path, config), daemon=True,
+        name="approved-answer-sync",
+    ).start()
+
+
+def _approved_response(record: dict, source_query_log_id: int | None = None) -> dict:
+    return {
+        "answer": record["answer_text"],
+        "topic": record.get("topic") or "rag",
+        "references": record.get("references", []),
+        "english_source_chunks": record.get("english_source_chunks", []),
+        "retrieved": [],
+        "approved_feedback_cache_hit": True,
+        "approved_feedback_source_query_log_id": source_query_log_id,
+        "translation": {
+            "provider": "approved_feedback_cache",
+            "model": "user-approved-answer",
+            "status": "cached",
+        },
+    }
+
+
 def get_approved_feedback_answer(db_path: str | Path, composed_query: str) -> dict[str, Any] | None:
     key = _approved_answer_cache_key(composed_query)
     if not key:
         return None
     conn = get_conn(db_path)
     try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT topic, answer_text, references_json, english_source_chunks_json,
-                   source_query_log_id
-            FROM approved_feedback_answers
-            WHERE cache_key = ? AND expires_at > ?
-            LIMIT 1
-            """,
+        row = conn.execute(
+            "SELECT * FROM approved_feedback_answers WHERE cache_key = ? AND expires_at > ? LIMIT 1",
             (key, time.time()),
-        )
-        row = cur.fetchone()
-        if row is None:
-            return None
-        return {
-            "answer": row["answer_text"],
-            "topic": row["topic"] or "rag",
-            "references": json.loads(row["references_json"] or "[]"),
-            "english_source_chunks": json.loads(row["english_source_chunks_json"] or "[]"),
-            "retrieved": [],
-            "approved_feedback_cache_hit": True,
-            "approved_feedback_source_query_log_id": row["source_query_log_id"],
-            "translation": {
-                "provider": "approved_feedback_cache",
-                "model": "user-approved-answer",
-                "status": "cached",
-            },
-        }
+        ).fetchone()
+        if row is not None:
+            return _approved_response(_approved_record_from_row(row), row["source_query_log_id"])
     except (sqlite3.Error, OSError, json.JSONDecodeError):
         return None
     finally:
         conn.close()
 
+    from app import approved_cache_azure as azure_cache
 
-def _cache_helpful_answer(cur: sqlite3.Cursor, query_log_id: int, row: dict[str, Any]) -> None:
-    cur.execute(
+    record = azure_cache.get(key)
+    cleaned = _clean_approved_record(record) if record is not None else None
+    if cleaned is None:
+        return None
+    try:
+        _store_approved_records(db_path, [cleaned])
+    except sqlite3.Error:
+        pass
+    return _approved_response(cleaned)
+
+
+def _cache_helpful_answer(cur: sqlite3.Cursor, query_log_id: int, row: dict[str, Any]) -> dict | None:
+    query = cur.execute(
         "SELECT composed_query, topic, answer_text, references_json FROM query_logs WHERE id = ? LIMIT 1",
         (query_log_id,),
-    )
-    query = cur.fetchone()
+    ).fetchone()
     if query is None:
-        return
+        return None
     answer = str(query["answer_text"] or "").strip()
     topic = str(query["topic"] or "rag").strip().lower()
-    if not answer:
-        return
     key = _approved_answer_cache_key(str(query["composed_query"] or ""))
-    if not key:
-        return
-    source_chunks = json.dumps(row.get("english_source_chunks") or [], ensure_ascii=False)
+    if not answer or not key:
+        return None
     cur.execute(
         """
         INSERT INTO approved_feedback_answers (
@@ -800,15 +987,15 @@ def _cache_helpful_answer(cur: sqlite3.Cursor, query_log_id: int, row: dict[str,
             updated_at = CURRENT_TIMESTAMP
         """,
         (
-            key,
-            topic,
-            answer,
-            query["references_json"] or "[]",
-            source_chunks,
-            query_log_id,
-            time.time() + _approved_answer_cache_ttl(topic),
+            key, topic, answer, query["references_json"] or "[]",
+            json.dumps(row.get("english_source_chunks") or [], ensure_ascii=False),
+            query_log_id, time.time() + _approved_answer_cache_ttl(topic),
         ),
     )
+    cached = cur.execute(
+        "SELECT * FROM approved_feedback_answers WHERE cache_key = ?", (key,)
+    ).fetchone()
+    return _approved_record_from_row(cached) if cached else None
 
 
 def save_feedback(db_path: str | Path, row: dict[str, Any]) -> int | None:
@@ -837,9 +1024,13 @@ def save_feedback(db_path: str | Path, row: dict[str, Any]) -> int | None:
             ),
         )
         feedback_id = int(cur.lastrowid)
+        cached = None
         if str(row.get("rating", "")).strip().lower() in {"helpful", "correct", "helpful_correct"}:
-            _cache_helpful_answer(cur, int(row.get("query_log_id") or 0), row)
+            cached = _cache_helpful_answer(cur, int(row.get("query_log_id") or 0), row)
         conn.commit()
+        if cached is not None:
+            from app import approved_cache_azure as azure_cache
+            azure_cache.put(cached)
         return feedback_id
     except Exception:
         conn.rollback()
