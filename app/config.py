@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,9 @@ class Config:
 
     @property
     def paths(self) -> dict[str, str]:
-        return self.values["paths"]
+        paths = self.values["paths"]
+        sqlite_path = os.getenv("KISAANAI_SQLITE_PATH", "").strip()
+        return {**paths, "sqlite_db": sqlite_path} if sqlite_path else paths
 
 
 def load_config(path: str | Path = "configs/pipeline.yaml") -> Config:
