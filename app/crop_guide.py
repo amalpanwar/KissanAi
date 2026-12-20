@@ -96,8 +96,11 @@ CROP_ALIASES = {
     "Sorghum": ["sorghum", "jowar", "ज्वार"],
     "Sweet Sorghum": ["sweet sorghum", "मीठा ज्वार"],
     "Ragi": ["ragi", "finger millet", "रागी", "mandua"],
-    "Cumbu": ["cumbu", "pearl millet", "pearl millets", "बाजरा", "bajra"],
-    "Small Millets": ["small millets", "small millet", "लघु मिलेट्स"],
+    "Cumbu": ["cumbu", "pearl millet", "pearl millets", "pearlmillet", "pearlmillets",
+              "बाजरा", "बाजरे", "बाजरी", "bajra", "bajre"],
+    "Small Millets": ["small millets", "small millet", "लघु मिलेट्स", "foxtail millet", "tenai", "कंगनी",
+                      "little millet", "samai", "कुटकी", "kodo millet", "varagu", "कोदो",
+                      "proso millet", "panivaragu", "barnyard millet", "kudiraivali", "kuthiraivali"],
     "Pulses": ["pulses", "दलहन"],
     "Redgram": ["redgram", "red gram", "अरहर", "arhar", "pigeon pea", "tur", "tuar"],
     "Blackgram": ["blackgram", "black gram", "उड़द", "urad"],
@@ -412,15 +415,17 @@ def _toc_map() -> dict[str, int]:
 
 
 def _resolve_crop_name(question: str) -> str | None:
-    q = question.lower()
-    merged_aliases = _merged_crop_aliases()
-    for crop, aliases in merged_aliases.items():
-        for alias in aliases:
-            if alias.lower() in q:
-                return crop
+    # Prefer the longest complete name, so "sweet sorghum" and "fodder maize"
+    # do not resolve to their shorter, different crop names.
+    aliases = [(alias, crop) for crop, values in _merged_crop_aliases().items()
+               for alias in values if alias.strip()]
+    for alias, crop in sorted(aliases, key=lambda item: len(item[0]), reverse=True):
+        pattern = re.escape(alias).replace(r"\ ", r"\s+")
+        if re.search(r"(?<![A-Za-z0-9])" + pattern + r"(?![A-Za-z0-9])", question, re.I):
+            return crop
     # Fallback: match against TOC section names directly.
     for crop_name in _toc_map().keys():
-        if crop_name.lower() in q:
+        if re.search(r"(?<![A-Za-z0-9])" + re.escape(crop_name) + r"(?![A-Za-z0-9])", question, re.I):
             return crop_name
     return None
 
@@ -1853,24 +1858,76 @@ def _summarize_block(crop: str, heading: str, body: str) -> str:
     return f"{label}: {text}".strip()
 
 
-def build_crop_production_guide(question: str) -> tuple[str | None, list[str]]:
+def _guide_source_pages(crop: str) -> tuple[list[str], int, int] | None:
+    """Locate chapter titles near the printed-page map, including shifted PDF pages."""
+    bounds = _section_page_range(crop)
+    pages = _load_pages()
+    if bounds is None or not pages:
+        return None
+    start, end = bounds
+
+    def find_title(name: str, expected: int):
+        base = name.split("(")[0].strip()
+        # The PDF sometimes joins or separates words in a crop name.
+        flexible_name = r"[ \t-]*".join(re.escape(char) for char in base if char.isalnum())
+        title = re.compile(
+            r"(?im)^[ \t]*(?:\d{1,4}[ \t]+)?(?:(?:\d+\.|\([ivx]+\)|[ivx]+\.)[ \t]*)?"
+            + r"(?:CLIMATE[ \t]+REQUIREMENT[ \t]+OF[ \t]+)?" + flexible_name
+            + r"(?=[ \t]*(?:\(|[-–]|$))"
+        )
+        matches = [(i, title.search(pages[i]))
+                   for i in range(max(0, expected - 3), min(len(pages), expected + 4))]
+        def rank(pair):
+            i, match = pair
+            line = pages[i][match.start():].splitlines()[0].upper()
+            return ('CLIMATE REQUIREMENT OF' not in line, 'SEED PRODUCTION' in line,
+                    abs(i - expected))
+        return min(((i, m) for i, m in matches if m), key=rank, default=None)
+
+    selected = find_title(crop, start)
+    if selected:
+        start = selected[0]
+    toc = {**_toc_map(), **MANUAL_PAGE_MAP}
+    current = next((v for k, v in toc.items() if _norm(k) == _norm(crop)), None)
+    later = sorted(((v, k) for k, v in toc.items() if current is not None and v > current))
+    next_title = None
+    for printed_page, name in later:
+        match = find_title(name, printed_page + PDF_OFFSET - 1)
+        if match:
+            next_title = match
+            break
+    if next_title:
+        end = next_title[0] - 1
+    elif selected:
+        end += selected[0] - bounds[0]
+    end = min(end, len(pages) - 1)
+    if end < start:
+        return None
+    cleaned = list(pages)
+    if selected:
+        cleaned[start] = cleaned[start][selected[1].start():]
+    return cleaned, start, end
+
+
+
+def build_crop_production_guide(question: str, *, details: dict | None = None) -> tuple[str | None, list[str]]:
     crop = _resolve_crop_name(question)
     if not crop:
         return None, []
-    phase_points, _entries, sources = _build_guide_points_for_crop(crop)
-    if not phase_points:
+    source = _guide_source_pages(crop)
+    if not source:
         return None, []
-    lines = [f"{CROP_NAME_HI.get(crop, crop)} की खेती: स्टेप-बाय-स्टेप गाइड", ""]
-    for phase in ["before_sowing", "sowing", "early_growth", "mid_growth", "harvest"]:
-        pts = phase_points.get(phase) or []
-        if not pts:
-            continue
-        lines.append(f"{PHASE_LABELS_HI[phase]}:")
-        for point in pts:
-            lines.append(f"- {point}")
-        lines.append("")
-    lines.append("अगर आप चाहें, तो मैं इसी फसल के लिए किस्म, खाद, सिंचाई, रोग/कीट या कटाई की और ज्यादा विस्तृत जानकारी भी अलग से बता सकता हूँ।")
-    return "\n".join(lines).strip(), sources
+    from app.structured_crop_guide import extract_sections, render_guide
+    pages, start, end = source
+    sections, method = extract_sections(pages, start, end, question)
+    if not sections:
+        return None, []
+    result = render_guide(CROP_NAME_HI.get(crop, crop), sections, method)
+    if details is not None:
+        details.update({k: result[k] for k in ("translation", "guide_evidence")})
+    return result["answer"], [str(GUIDE_PDF)]
+
+
 
 
 def _technical_recommendation_rows(text: str) -> list[str]:
@@ -2090,7 +2147,7 @@ def _is_broad_cultivation_query(question: str) -> bool:
         r"\bhow\s+to\s+(?:grow|cultivate|farm)\b",
         r"\bhow\s+to\s+do\s+[a-z ]+\s+farming\b",
         r"\b(?:cultivation|farming)\s+(?:of|for)\b",
-        r"\bkheti.{0,24}\b(?:kaise|kaisa|kis\s+tarah|karne\s+ka\s+tarika)\b",
+        r"\bkheti.{0,24}(?:\b(?:kaise|kese|kaisa|kaisee|kise|kis\s+tarah|karne\s+ka\s+tarika)\b|कैसे|करें|करे)",
         r"(?:खेती|कृषि).{0,24}(?:कैसे|विधि|तरीका|करें|करे)",
         r"(?:कैसे|विधि|तरीका).{0,24}(?:उगाएं|उगाये|उगाना|खेती)",
     )

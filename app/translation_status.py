@@ -12,8 +12,11 @@ def render_translation_status(st, info):
         'source_answer_fallback': 'हिंदी अनुवाद पूरा नहीं हुआ; स्रोत-अंशों पर आधारित मूल उत्तर दिखाया गया है।',
         'partial': 'कुछ अंशों का हिंदी अनुवाद नहीं हुआ; वे अंश मूल भाषा में दिखाए गए हैं।',
     }
+    if info.get('version') == 'structured-guide-v2':
+        captions['partial'] = 'कुछ निर्देशों का हिंदी रूप उपलब्ध नहीं है। मूल अंश स्रोत पैनल में हैं।'
+        captions['fallback'] = 'इस गाइड के निर्देशों का हिंदी रूप उपलब्ध नहीं है। मूल अंश स्रोत पैनल में हैं।'
     if status in captions:
         st.caption(captions[status])
     with st.expander('हिंदी अनुवाद की स्थिति'):
         # Show only non-sensitive, stable fields, never service bodies or credentials.
-        st.json({k: info[k] for k in ('provider', 'model', 'version', 'status', 'reason', 'failed_fragments', 'failure_reason', 'providers_used', 'provider_failures', 'untranslated_fragments') if k in info})
+        st.json({k: info[k] for k in ('provider', 'model', 'version', 'status', 'reason', 'failed_fragments', 'translated_fragments', 'omitted_fragments', 'failure_reason', 'providers_used', 'provider_failures', 'untranslated_fragments') if k in info})

@@ -463,6 +463,31 @@ class RAGAdvisor:
         )
 
         crop = _resolve_crop_name(question)
+        # Broad cultivation questions need the full sequence of operations.
+        # Focused questions retain the existing intent-ranked retrieval path.
+        if crop and _is_broad_cultivation_query(question):
+            try:
+                details = {}
+                answer, sources = build_crop_production_guide(question, details=details)
+                if answer and details.get("guide_evidence"):
+                    evidence = details["guide_evidence"]
+                    chunks = [
+                        {"text": item["text"], "heading": item["heading"],
+                         "page": (str(item["first_page"]) if item["first_page"] == item["last_page"]
+                                  else f'{item["first_page"]}–{item["last_page"]}')}
+                        for item in evidence
+                    ]
+                    return {
+                        "answer": answer, "references": sources, "retrieved": [],
+                        "topic": "crop_guide", "translation": details["translation"],
+                        "english_source_chunks": chunks, "guide_evidence": evidence,
+                        "answer_generation": {"provider": "crop_guide", "model": "structured_guide",
+                                              "status": details["translation"]["status"],
+                                              "evidence_passages": len(evidence)},
+                    }
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Structured crop guide unavailable")
         try:
             candidates = build_crop_production_source_chunks(question, max_chunks=80)
         except Exception:
@@ -747,6 +772,13 @@ class RAGAdvisor:
                 "retrieved": [],
                 "topic": "crop_profitability_followup",
             }
+        # A broad cultivation request can use the guide without loading a model.
+        # Keep the original spelling for crop aliases in Hindi and Hinglish.
+        from app.crop_guide import _is_broad_cultivation_query, _resolve_crop_name
+        if _is_broad_cultivation_query(farmer_question) and _resolve_crop_name(farmer_question):
+            guide_result = self._answer_crop_guide_from_sources(farmer_question)
+            if guide_result:
+                return guide_result
         loc_ctx = lookup_place_in_text(farmer_question) or lookup_place_in_text(normalized_question)
         if loc_ctx:
             district = loc_ctx.get("district")

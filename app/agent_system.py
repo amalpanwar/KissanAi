@@ -186,6 +186,12 @@ class Coordinator:
         statuses = [r.status for _, r in results]
         status = "ok" if all(s == "ok" for s in statuses) else "partial" if "ok" in statuses else statuses[0]
         metadata = results[0][1].metadata if len(results) == 1 else {}
+        if len(results) > 1:
+            # Keep guide evidence and translation details when other agents also answer.
+            for _, result in results:
+                for key in ("guide_evidence", "english_source_chunks", "translation", "answer_generation"):
+                    if key in result.metadata and key not in metadata:
+                        metadata[key] = result.metadata[key]
         topic = {"prices": "price", "pesticides": "pesticide", "weather": "weather", "agronomy": "rag", "news": "news"}.get(names[0]) if len(names) == 1 else "multi_agent"
         return {"answer": text, "references": refs, "retrieved": [], "topic": topic,
                 **metadata, "agent_status": status,

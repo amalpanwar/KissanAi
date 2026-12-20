@@ -31,7 +31,8 @@ class AgronomyTests(unittest.TestCase):
             chunks = [{"text": "Wheat guide evidence: apply fertilizer 40 kg.", "page": 1,
                        "source_file": "guide.pdf"}]
             with self.subTest(question=question), patch(
-                    'app.advisor.build_crop_production_source_chunks', return_value=chunks):
+                    'app.advisor.build_crop_production_source_chunks', return_value=chunks), patch(
+                    'app.advisor.build_crop_production_guide', return_value=(None, [])):
                 result = self.advisor.answer(question)
                 self.assertEqual(result['topic'], 'crop_guide')
                 self.assertEqual(result['agent_status'], 'ok')
@@ -44,13 +45,15 @@ class AgronomyTests(unittest.TestCase):
         self.semantic_mock.assert_not_called()
 
     def test_missing_guide_is_unavailable(self):
-        with patch('app.advisor.build_crop_production_source_chunks', return_value=[]):
+        with patch('app.advisor.build_crop_production_source_chunks', return_value=[]), \
+                patch('app.advisor.build_crop_production_guide', return_value=(None, [])):
             result = self.advisor.answer('gehu ki kheti kese kare')
         self.assertEqual(result['agent_status'], 'unavailable')
         self.assertNotIn('मॉडल', result['answer'])
 
     def test_unreadable_guide_is_unavailable(self):
         with patch('app.advisor.build_crop_production_source_chunks', side_effect=OSError('unreadable')), \
+                patch('app.advisor.build_crop_production_guide', return_value=(None, [])), \
                 self.assertLogs('app.advisor', level='ERROR'):
             result = self.advisor.answer('gehu ki kheti kese kare')
         self.assertEqual(result['agent_status'], 'unavailable')
@@ -63,10 +66,10 @@ class AgronomyTests(unittest.TestCase):
         result = self.advisor.answer('gehu ki kheti kese kare')
         self.assertEqual(result['agent_status'], 'ok', result['answer'])
         self.assertEqual(result['topic'], 'crop_guide')
-        self.assertIn('PDF page', result['answer'])
+        self.assertIn('PDF पृष्ठ', result['answer'])
         self.assertGreater(len(result['answer']), 200)
         self.assertTrue(result['references'])
-        self.assertEqual(result['answer_generation']['status'], 'hybrid')
+        self.assertIn(result['answer_generation']['status'], {'translated', 'partial'})
         self.model_mock.assert_not_called()
         self.semantic_mock.assert_not_called()
 
