@@ -173,6 +173,10 @@ class AdvisorTools:
         text = f"{payload['context']} किसान का प्रश्न: {payload['question']}" if payload.get("context") else payload["question"]
         result = self.advisor._answer_legacy(text)
         metadata = {"topic": result.get("topic", "rag")}
+        if result.get("guide_evidence"):
+            metadata["guide_evidence"] = result["guide_evidence"]
+        if result.get("translation"):
+            metadata["translation"] = result["translation"]
         if result.get("english_source_chunks"):
             metadata["english_source_chunks"] = result["english_source_chunks"]
         if result.get("answer_generation"):

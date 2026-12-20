@@ -294,6 +294,8 @@ def translate_answer(result: dict) -> dict:
     formatting stay out of all translation requests.
     """
     existing = result.get('translation')
+    if isinstance(existing, dict) and existing.get('version') == 'structured-guide-v2':
+        return result
     if (isinstance(existing, dict) and existing.get('status') in {
             'translated', 'partial', 'not_needed', 'source_answer_fallback'}):
         return result
