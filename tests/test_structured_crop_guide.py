@@ -71,6 +71,7 @@ class StructuredCropGuideTests(unittest.TestCase):
     def test_azure_batches_then_falls_back_per_fragment(self):
         settings = {"AZURE_TRANSLATOR_KEY": "test", "SARVAM_API_KEY": "test"}
         with patch("app.hindi_translation._setting", side_effect=lambda key, default="": settings.get(key, default)), \
+             patch.object(guide.azure_cutoff, "before_cutoff", return_value=True), \
              patch.object(guide, "_azure_batch", return_value=["पहला वाक्य।", None]), \
              patch.object(guide, "_sarvam_one", return_value="दूसरा वाक्य।") as sarvam:
             translated, info = guide.translate_fragments(["First sentence.", "Second sentence."])

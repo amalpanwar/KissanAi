@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from urllib.request import Request, urlopen
+from app import azure_cutoff
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 TRANSLATION_VERSION = 'indictrans2-200m-v1'
 
@@ -236,8 +237,14 @@ def _translate_sarvam(text: str, api_key: str) -> str:
     return _validate_translation_output(text, str(data.get("translated_text", "")))
 
 
-@lru_cache(maxsize=512)
 def _translate_azure(text: str, api_key: str, region: str, endpoint: str = '') -> str:
+    if not azure_cutoff.before_cutoff():
+        raise TranslationValidationError('azure_cutoff')
+    return _translate_azure_cached(text, api_key, region, endpoint)
+
+
+@lru_cache(maxsize=512)
+def _translate_azure_cached(text: str, api_key: str, region: str, endpoint: str = '') -> str:
     """Translate one short prose fragment with Azure Translator Text API."""
     if len(text) > 50000:
         raise TranslationValidationError('azure_input_too_long')
@@ -300,7 +307,7 @@ def translate_answer(result: dict) -> dict:
             'translated', 'partial', 'not_needed', 'source_answer_fallback'}):
         return result
     original = str(result.get('answer', ''))
-    azure_key = _setting('AZURE_TRANSLATOR_KEY')
+    azure_key = _setting('AZURE_TRANSLATOR_KEY') if azure_cutoff.before_cutoff() else ''
     azure_region = _setting('AZURE_TRANSLATOR_REGION')
     azure_endpoint = _setting('AZURE_TRANSLATOR_ENDPOINT')
     sarvam_key = _setting('SARVAM_API_KEY')

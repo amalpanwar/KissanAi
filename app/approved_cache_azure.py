@@ -1,4 +1,4 @@
-"""Optional, time-limited Azure Table mirror for approved answers.
+"""Optional, time-limited Azure Table or Blob mirror for approved answers.
 
 SQLite remains the primary store. No Azure request is started at or after
 00:00 IST on 3 January 2027. This module never creates cloud resources.
@@ -11,11 +11,10 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from app import azure_cutoff
 from typing import Iterator
 
 _LOG = logging.getLogger(__name__)
-_CUTOFF = datetime(2027, 1, 2, 18, 30, tzinfo=timezone.utc)
 _PARTITION = "approved-v1"
 _MAX_BYTES = 256 * 1024
 _PART_SIZE = 20_000
@@ -35,7 +34,11 @@ def _setting(name: str, default: str = "") -> str:
 
 
 def before_cutoff() -> bool:
-    return datetime.now(timezone.utc) < _CUTOFF
+    return azure_cutoff.before_cutoff()
+
+
+def _backend() -> str:
+    return _setting("KISAANAI_AZURE_CACHE_BACKEND", "table").lower()
 
 
 def configuration() -> tuple[str, str] | None:
@@ -44,8 +47,16 @@ def configuration() -> tuple[str, str] | None:
     if _setting("KISAANAI_AZURE_APPROVED_CACHE", "0").lower() not in {"1", "true", "yes"}:
         return None
     connection = _setting("AZURE_APPROVED_CACHE_CONNECTION_STRING")
-    table = _setting("AZURE_APPROVED_CACHE_TABLE", "KisaanApprovedAnswers")
-    return (connection, table) if connection and table else None
+    backend = _backend()
+    if backend == "blob":
+        from app.approved_cache_blob import valid_container
+
+        target = _setting("AZURE_APPROVED_CACHE_CONTAINER", "kisaan-approved-answers")
+        return (connection, target) if connection and valid_container(target) else None
+    if backend == "table":
+        table = _setting("AZURE_APPROVED_CACHE_TABLE", "KisaanApprovedAnswers")
+        return (connection, table) if connection and table else None
+    return None
 
 
 def _client(config: tuple[str, str]):
@@ -91,6 +102,10 @@ def get(key: str) -> dict | None:
     config = configuration()
     if config is None or not re.fullmatch(r"[0-9a-f]{64}", key):
         return None
+    if _backend() == "blob":
+        from app import approved_cache_blob
+
+        return approved_cache_blob.get(config, key)
     client = None
     try:
         client = _client(config)
@@ -110,6 +125,10 @@ def put(record: dict) -> bool:
     key = str(record.get("cache_key", ""))
     if config is None or not re.fullmatch(r"[0-9a-f]{64}", key):
         return False
+    if _backend() == "blob":
+        from app import approved_cache_blob
+
+        return approved_cache_blob.put(config, record)
     raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(raw) > _MAX_BYTES:
         return False
@@ -136,6 +155,11 @@ def put(record: dict) -> bool:
 
 def records(config: tuple[str, str]) -> Iterator[dict]:
     """Read the approved partition before the cutoff for local migration."""
+    if _backend() == "blob":
+        from app import approved_cache_blob
+
+        yield from approved_cache_blob.records(config)
+        return
     client = _client(config)
     try:
         pages = client.query_entities(
