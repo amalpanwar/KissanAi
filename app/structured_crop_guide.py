@@ -14,6 +14,7 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from app import azure_cutoff
 
 
 @dataclass(frozen=True)
@@ -501,6 +502,8 @@ def _restore_html(translated, values):
 
 
 def _azure_batch(texts, key, region):
+    if not azure_cutoff.before_cutoff():
+        raise ValueError('azure_cutoff')
     payload = [_masked_html(t) for t in texts]
     query = urlencode({'api-version': '3.0', 'from': 'en', 'to': 'hi', 'textType': 'html'})
     headers = {'Content-Type': 'application/json', 'Ocp-Apim-Subscription-Key': key}
@@ -651,7 +654,7 @@ def translate_fragments(texts: list[str]) -> tuple[list[str | None], dict]:
     ]
     providers = ['guide_rules'] if any(value is not None for value in translated) else []
     failures = []
-    azure = _setting('AZURE_TRANSLATOR_KEY') or _setting('AZURE_TRANSLATOR_API_KEY')
+    azure = (_setting('AZURE_TRANSLATOR_KEY') or _setting('AZURE_TRANSLATOR_API_KEY')) if azure_cutoff.before_cutoff() else ''
     if azure:
         region = _setting('AZURE_TRANSLATOR_REGION')
         # Azure's request limit is 50,000 characters across the batch.
