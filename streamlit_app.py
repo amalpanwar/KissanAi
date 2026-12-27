@@ -3115,6 +3115,9 @@ def log_app_exception(stage: str, exc: Exception, user_query: str = "") -> str:
 def render_feedback_widget(item: dict, advisor: RAGAdvisor) -> None:
     if item.get("role") != "assistant" or not item.get("query_log_id"):
         return
+    if item.get("approved_feedback_cache_hit"):
+        st.caption("This answer was previously approved and retrieved from cache.")
+        return
     topic = str(item.get("topic") or "").strip().lower()
     user = current_user()
     if not user:
@@ -4360,6 +4363,7 @@ if user_query:
                     "weather_action": (None if intent_price else result.get("weather_action")),
                     "agent_trace": (None if intent_price else result.get("agent_trace")),
                     "translation": (None if intent_price else result.get("translation")),
+                    "approved_feedback_cache_hit": bool(result.get("approved_feedback_cache_hit")),
                     "english_source_chunks": ([] if intent_price else result.get("english_source_chunks", [])),
                     "answer_generation": (None if intent_price else result.get("answer_generation")),
                 }
