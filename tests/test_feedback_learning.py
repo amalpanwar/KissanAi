@@ -90,6 +90,45 @@ class ChatSuggestionsTests(unittest.TestCase):
 
 
 class FeedbackWidgetTests(unittest.TestCase):
+    def test_cached_answers_skip_feedback_and_model_generation(self):
+        import ast
+        from streamlit.testing.v1 import AppTest
+
+        source = Path("streamlit_app.py").read_text()
+        tree = ast.parse(source)
+        widget_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                           and n.name == "render_feedback_widget")
+        widget = ast.get_source_segment(source, widget_node)
+        script = f"""
+import streamlit as st
+RAGAdvisor = object
+{widget}
+render_feedback_widget({{"role": "assistant", "query_log_id": 5,
+                        "approved_feedback_cache_hit": True}}, None)
+"""
+        app = AppTest.from_string(script).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.radio), 0)
+        self.assertEqual(len(app.button), 0)
+        self.assertEqual(len(app.expander), 0)
+        self.assertTrue(any("previously approved" in item.value for item in app.caption))
+
+        answer_branch = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "approved_feedback_answer"
+            and any(isinstance(op, ast.IsNot) for op in node.test.ops)
+        )
+        self.assertIsInstance(answer_branch.body[0], ast.Assign)
+        self.assertEqual(ast.unparse(answer_branch.body[0].value), "approved_feedback_answer")
+        self.assertFalse(any(isinstance(node, ast.Call) and
+                             isinstance(node.func, ast.Attribute) and
+                             isinstance(node.func.value, ast.Name) and
+                             node.func.value.id == "advisor" and node.func.attr == "answer"
+                             for stmt in answer_branch.body for node in ast.walk(stmt)))
+
     def test_weather_negative_rating_is_saved_without_requiring_correction(self):
         import ast
         from streamlit.testing.v1 import AppTest
