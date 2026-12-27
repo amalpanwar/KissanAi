@@ -120,8 +120,11 @@ render_feedback_widget({{"role": "assistant", "query_log_id": 5,
             and isinstance(node.test.left, ast.Name)
             and node.test.left.id == "approved_feedback_answer"
             and any(isinstance(op, ast.IsNot) for op in node.test.ops)
+            and node.body
+            and isinstance(node.body[0], ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "result"
+                    for target in node.body[0].targets)
         )
-        self.assertIsInstance(answer_branch.body[0], ast.Assign)
         self.assertEqual(ast.unparse(answer_branch.body[0].value), "approved_feedback_answer")
         self.assertFalse(any(isinstance(node, ast.Call) and
                              isinstance(node.func, ast.Attribute) and
